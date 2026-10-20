@@ -102,8 +102,33 @@ func TestNativeClientRegistrationAndLostResponseRetry(t *testing.T) {
 	if err := session.Register(serverRoundTrip); err != nil {
 		t.Fatal(err)
 	}
-	if _, id, err := session.CheckIn([]byte(`{"action":"checkin"}`), serverRoundTrip); err != nil || id != callback {
+	checkin := []byte(`{"action":"checkin"}`)
+	var checkinFrame []byte
+	if _, _, err := session.CheckIn(checkin, func(frame []byte) ([]byte, error) {
+		checkinFrame = bytes.Clone(frame)
+		if _, err := serverRoundTrip(frame); err != nil {
+			return nil, err
+		}
+		return encodeFrame(stage, []byte("malformed ciphertext")), nil
+	}); err == nil || session.Failed() {
+		t.Fatalf("malformed check-in reply retired the session or was accepted: %v", err)
+	}
+	if _, id, err := session.CheckIn(checkin, func(frame []byte) ([]byte, error) {
+		if !bytes.Equal(frame, checkinFrame) {
+			t.Fatal("native check-in ciphertext changed after a rejected reply")
+		}
+		return serverRoundTrip(frame)
+	}); err != nil || id != callback {
 		t.Fatalf("native checkin failed: %v", err)
+	}
+	tamperFrame := func(frame []byte) []byte {
+		t.Helper()
+		raw, err := base64.StdEncoding.DecodeString(string(frame))
+		if err != nil || len(raw) <= 36 {
+			t.Fatalf("invalid server frame: %v", err)
+		}
+		raw[len(raw)-1] ^= 1
+		return []byte(base64.StdEncoding.EncodeToString(raw))
 	}
 	plaintext := bytes.Repeat([]byte{0, 255, 128, '\n', '{', '}'}, 12000)
 	var lostFrame []byte
@@ -115,6 +140,18 @@ func TestNativeClientRegistrationAndLostResponseRetry(t *testing.T) {
 		return nil, errors.New("reply dropped after server committed")
 	}); err == nil {
 		t.Fatal("lost response was ignored")
+	}
+	if _, err := session.Exchange(plaintext, func(frame []byte) ([]byte, error) {
+		if !bytes.Equal(frame, lostFrame) {
+			t.Fatal("native ciphertext changed after lost response")
+		}
+		reply, err := serverRoundTrip(frame)
+		if err != nil {
+			return nil, err
+		}
+		return tamperFrame(reply), nil
+	}); err == nil || session.Failed() {
+		t.Fatalf("tampered response retired the session or was accepted: %v", err)
 	}
 	reply, err := session.Exchange(plaintext, func(frame []byte) ([]byte, error) {
 		if !bytes.Equal(frame, lostFrame) {
@@ -135,9 +172,21 @@ func TestNativeClientRegistrationAndLostResponseRetry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		body, err := session.ReceivePush(encodeFrame(callback, sealed.Data))
+		frame := encodeFrame(callback, sealed.Data)
+		for _, rejected := range [][]byte{
+			encodeFrame(callback, []byte("malformed ciphertext")),
+			tamperFrame(frame),
+		} {
+			if _, err := session.ReceivePush(rejected); err == nil || session.Failed() {
+				t.Fatalf("invalid task push retired the session or was accepted: %v", err)
+			}
+		}
+		body, err := session.ReceivePush(frame)
 		if err != nil || !bytes.Equal(body, tasks) {
 			t.Fatalf("native task push failed: %v", err)
+		}
+		if _, err := session.ReceivePush(frame); err == nil || session.Failed() {
+			t.Fatalf("replayed task push retired the session or was accepted: %v", err)
 		}
 		output := []byte(fmt.Sprintf("task output %d", round))
 		var reply []byte

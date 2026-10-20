@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -167,16 +168,28 @@ func TestCheckinRetainsOriginalSnapshotAndValidatesCallback(t *testing.T) {
 func TestFrameValidationPrecedesNativeDecrypt(t *testing.T) {
 	s, native := readySession(t)
 	message := []byte("request")
-	if _, err := s.Exchange(message, func([]byte) ([]byte, error) {
+	var original []byte
+	if _, err := s.Exchange(message, func(frame []byte) ([]byte, error) {
+		original = append([]byte(nil), frame...)
 		return encodeFrame(uuid.NewString(), []byte("ciphertext")), nil
 	}); err == nil || native.decrypts != 0 {
 		t.Fatal("wrong route reached the native decrypt operation")
 	}
-	native.decryptError = errors.New("authentication failed")
+	native.decryptError = beaconcrypt.ErrCrypto
 	if _, err := s.Exchange(message, func([]byte) ([]byte, error) {
 		return encodeFrame(s.callback, []byte("ciphertext")), nil
-	}); err == nil || !s.Failed() || !native.closed {
-		t.Fatal("native rejection did not retire the session")
+	}); err == nil || s.Failed() || native.closed {
+		t.Fatal("rejected ciphertext retired the session or was accepted")
+	}
+	native.decryptError = nil
+	response := []byte("authenticated response")
+	if reply, err := s.Exchange(message, func(frame []byte) ([]byte, error) {
+		if !bytes.Equal(frame, original) {
+			t.Fatal("rejected reply replaced the pending ciphertext")
+		}
+		return encodeFrame(s.callback, response), nil
+	}); err != nil || !bytes.Equal(reply, response) || native.encrypts != 1 || native.decrypts != 2 {
+		t.Fatalf("valid reply could not complete the retained exchange: %v", err)
 	}
 }
 
@@ -281,9 +294,46 @@ func TestPushMessagesRequireCheckinAndAuthenticateRoutes(t *testing.T) {
 	if _, err := s.ReceivePush(encodeFrame(uuid.NewString(), []byte("tasks"))); err == nil || native.decrypts != 0 {
 		t.Fatal("wrong callback route reached native decryption")
 	}
-	native.decryptError = errors.New("invalid authentication")
-	if _, err := s.ReceivePush(encodeFrame(s.callback, []byte("tasks"))); err == nil || !s.Failed() || !native.closed {
-		t.Fatal("invalid authenticated push message did not retire the native session")
+	native.decryptError = beaconcrypt.ErrCrypto
+	if _, err := s.ReceivePush(encodeFrame(s.callback, []byte("tasks"))); err == nil || s.Failed() || native.closed {
+		t.Fatal("rejected push ciphertext retired the session or was accepted")
+	}
+	native.decryptError = nil
+	tasks := []byte("authenticated tasks")
+	if body, err := s.ReceivePush(encodeFrame(s.callback, tasks)); err != nil || !bytes.Equal(body, tasks) || native.decrypts != 2 {
+		t.Fatalf("valid task push could not follow rejected ciphertext: %v", err)
+	}
+}
+
+func TestReceiveFaultsRetireSession(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		err  error
+	}{
+		{name: "closed handle", err: beaconcrypt.ErrClosed},
+		{name: "WASM runtime failure", err: fmt.Errorf("%w: WASM call failed", beaconcrypt.ErrCrypto)},
+		{name: "unexpected failure", err: errors.New("unexpected receive failure")},
+	} {
+		for _, push := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/push=%t", test.name, push), func(t *testing.T) {
+				s, native := readySession(t)
+				native.decryptError = test.err
+				frame := encodeFrame(s.callback, []byte("ciphertext"))
+				var err error
+				if push {
+					_, err = s.ReceivePush(frame)
+				} else {
+					_, err = s.Exchange([]byte("request"), func([]byte) ([]byte, error) { return frame, nil })
+				}
+				if !errors.Is(err, test.err) || !s.Failed() || !native.closed {
+					t.Fatalf("receive fault did not retire the session: %v", err)
+				}
+				decrypts := native.decrypts
+				if _, err := s.ReceivePush(frame); err == nil || native.decrypts != decrypts {
+					t.Fatal("terminal session attempted another receive")
+				}
+			})
+		}
 	}
 }
 

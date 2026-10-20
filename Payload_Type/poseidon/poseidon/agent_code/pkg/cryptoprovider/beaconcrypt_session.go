@@ -31,7 +31,8 @@ type beaconcryptPendingExchange struct {
 
 // beaconcryptSession owns a native client and serializes complete exchanges,
 // including transport retries, rather than just individual FFI calls.
-// Native failures are terminal: the agent cannot safely guess ratchet state.
+// Rejected established receives preserve state; runtime failures and
+// authenticated protocol violations are terminal.
 type beaconcryptSession struct {
 	mu                         sync.Mutex
 	client                     beaconcryptClient
@@ -178,7 +179,7 @@ func (s *beaconcryptSession) exchange(plaintext []byte, route string, send Round
 	}
 	body, err := s.client.DecryptServerMessage(ciphertext)
 	if err != nil {
-		return nil, s.fail(fmt.Errorf("authenticate response: %w", err))
+		return nil, s.receiveError("authenticate response", err)
 	}
 	s.pending = nil
 	return body, nil
@@ -247,7 +248,7 @@ func (s *beaconcryptSession) ReceivePush(frame []byte) ([]byte, error) {
 	}
 	body, err := s.client.DecryptServerMessage(ciphertext)
 	if err != nil {
-		return nil, s.fail(fmt.Errorf("authenticate push message: %w", err))
+		return nil, s.receiveError("authenticate push message", err)
 	}
 	return body, nil
 }
@@ -276,6 +277,17 @@ func (s *beaconcryptSession) Failed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.failed != nil
+}
+
+func (s *beaconcryptSession) receiveError(operation string, err error) error {
+	failure := fmt.Errorf("%s: %w", operation, err)
+	// Both v0.6.1 backends return these exact errors for rejected input,
+	// leaving an established receive ratchet unchanged. Wrapped ErrCrypto
+	// can report a terminal WASM runtime fault, so do not use errors.Is here.
+	if err == beaconcrypt.ErrCrypto || err == beaconcrypt.ErrEmptyData {
+		return failure
+	}
+	return s.fail(failure)
 }
 
 func (s *beaconcryptSession) fail(err error) error {
