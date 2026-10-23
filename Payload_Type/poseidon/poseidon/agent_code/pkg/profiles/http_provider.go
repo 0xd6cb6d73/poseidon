@@ -4,6 +4,7 @@ package profiles
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -115,6 +116,16 @@ func (c *C2HTTP) providerResumeMessage() []byte {
 func (c *C2HTTP) providerRoundTrip(frame []byte) ([]byte, error) {
 	if c.providerHTTP == nil {
 		transport := tr.Clone()
+		transport.GetProxyConnectHeader = func(context.Context, *url.URL, string) (http.Header, error) {
+			headers := transport.ProxyConnectHeader.Clone()
+			if userAgent, ok := c.HeaderList["User-Agent"]; ok {
+				if headers == nil {
+					headers = make(http.Header)
+				}
+				headers.Set("User-Agent", userAgent)
+			}
+			return headers, nil
+		}
 		if c.ProxyURL != "" {
 			proxyURL, err := url.Parse(c.ProxyURL)
 			if err != nil {
