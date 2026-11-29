@@ -9,13 +9,19 @@ import (
 	"fmt"
 	"strconv"
 
-	beaconcrypt "github.com/0xd6cb6d73/beaconcrypt"
+	beaconcrypt "github.com/0xd6cb6d73/beaconcrypt/go"
 )
 
+// beaconcryptMaterialVersion is the provider_config shape issued by
+// mythic-beaconcrypt for Beaconcrypt v0.7. Version 1 material lacks the
+// ML-DSA-65 key that v0.7 beacons require and is rejected.
+const beaconcryptMaterialVersion = 2
+
 type beaconcryptMaterial struct {
-	Version         int    `json:"version"`
-	ServerKID       string `json:"server_kid"`
-	ServerPublicKey []byte `json:"server_public_key"`
+	Version              int    `json:"version"`
+	ServerKID            string `json:"server_kid"`
+	ServerPublicKey      []byte `json:"server_public_key"`
+	ServerMLDSAPublicKey []byte `json:"server_mldsa_public_key"`
 }
 
 func init() {
@@ -25,7 +31,8 @@ func init() {
 }
 
 // newBeaconcrypt consumes the unmodified, base64 provider_config projected by
-// Mythic. The server identity is pinned, never learned from the network.
+// Mythic. Both server keys are pinned, never learned from the network: the
+// Ed25519 identity key and the ML-DSA-65 key that signs registration responses.
 func newBeaconcrypt(encoded, payloadUUID string) (Session, error) {
 	if !canonicalUUID(payloadUUID) {
 		return nil, errors.New("invalid payload UUID")
@@ -42,10 +49,10 @@ func newBeaconcrypt(encoded, payloadUUID string) (Session, error) {
 		return nil, fmt.Errorf("parse provider configuration: %w", err)
 	}
 	kid, err := strconv.ParseUint(config.ServerKID, 10, 64)
-	if err != nil || strconv.FormatUint(kid, 10) != config.ServerKID || config.Version != 1 || len(config.ServerPublicKey) != 32 {
+	if err != nil || strconv.FormatUint(kid, 10) != config.ServerKID || config.Version != beaconcryptMaterialVersion || len(config.ServerPublicKey) != 32 || len(config.ServerMLDSAPublicKey) != beaconcrypt.MLDSA65PublicKeySize {
 		return nil, errors.New("invalid Beaconcrypt provider configuration")
 	}
-	native, err := beaconcrypt.NewBeacon(kid, config.ServerPublicKey)
+	native, err := beaconcrypt.NewBeacon(kid, config.ServerPublicKey, config.ServerMLDSAPublicKey)
 	if err != nil {
 		return nil, err
 	}

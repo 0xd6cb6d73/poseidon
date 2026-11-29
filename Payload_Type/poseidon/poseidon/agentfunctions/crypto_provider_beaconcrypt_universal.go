@@ -49,7 +49,7 @@ func prepareBeaconcryptWasmBuild(ctx context.Context, target BuildTarget) ([]str
 		return nil, err
 	}
 	originalModfile := filepath.Join(agentDirectory, "go.mod")
-	versionCommand := exec.CommandContext(ctx, "go", "list", "-modfile="+originalModfile, "-m", "-f", "{{.Version}}", "github.com/0xd6cb6d73/beaconcrypt")
+	versionCommand := exec.CommandContext(ctx, "go", "list", "-modfile="+originalModfile, "-m", "-f", "{{.Version}}", beaconcryptModule)
 	versionCommand.Dir = agentDirectory
 	versionCommand.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
 	versionOutput, err := versionCommand.CombinedOutput()
@@ -133,7 +133,7 @@ func configureWasmModfile(ctx context.Context, agentDirectory, originalModfile, 
 		if replacement.Old.Version != "" {
 			old += "@" + replacement.Old.Version
 		}
-		if replacement.Old.Path == "github.com/0xd6cb6d73/beaconcrypt" {
+		if replacement.Old.Path == beaconcryptModule {
 			args = append(args, "-dropreplace="+old)
 			continue
 		}
@@ -142,7 +142,7 @@ func configureWasmModfile(ctx context.Context, agentDirectory, originalModfile, 
 			args = append(args, "-replace="+old+"="+filepath.Join(agentDirectory, replacement.New.Path))
 		}
 	}
-	args = append(args, "-replace=github.com/0xd6cb6d73/beaconcrypt="+moduleDirectory)
+	args = append(args, "-replace="+beaconcryptModule+"="+moduleDirectory)
 	edit := exec.CommandContext(ctx, "go", args...)
 	edit.Dir = agentDirectory
 	edit.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")

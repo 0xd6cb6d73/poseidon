@@ -13,6 +13,29 @@ import (
 	agentstructs "github.com/MythicMeta/MythicContainer/agent_structs"
 )
 
+// beaconcryptMaterial returns base64 provider_config in mythic-beaconcrypt's
+// shape. Each override replaces a field; a nil value removes it.
+func beaconcryptMaterial(overrides map[string]interface{}) string {
+	material := map[string]interface{}{
+		"version":                 2,
+		"server_kid":              "0",
+		"server_public_key":       make([]byte, 32),
+		"server_mldsa_public_key": make([]byte, beaconcryptMLDSA65PublicKeySize),
+	}
+	for key, value := range overrides {
+		if value == nil {
+			delete(material, key)
+		} else {
+			material[key] = value
+		}
+	}
+	encoded, err := json.Marshal(material)
+	if err != nil {
+		panic(err)
+	}
+	return base64.StdEncoding.EncodeToString(encoded)
+}
+
 func beaconcryptBuildFixture() agentstructs.PayloadBuildMessage {
 	return agentstructs.PayloadBuildMessage{
 		SelectedOS: agentstructs.SUPPORTED_OS_LINUX,
@@ -26,7 +49,7 @@ func beaconcryptBuildFixture() agentstructs.PayloadBuildMessage {
 					"value":           "provider:mythic-beaconcrypt:Native",
 					"enc_key":         nil,
 					"dec_key":         nil,
-					"provider_config": base64.StdEncoding.EncodeToString([]byte(`{ "version": 1, "server_kid": "0", "server_public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" }`)),
+					"provider_config": beaconcryptMaterial(nil),
 				},
 			},
 		}},
@@ -95,15 +118,27 @@ func TestBeaconcryptBuildRejectsUnsupportedAndMissingConfiguration(t *testing.T)
 		{"oversized config", func(m *agentstructs.PayloadBuildMessage) {
 			m.C2Profiles[0].Parameters["AESPSK"].(map[string]interface{})["provider_config"] = strings.Repeat("A", 64*1024+1)
 		}, "64 KiB agent limit"},
-		{"wrong public key size", func(m *agentstructs.PayloadBuildMessage) {
-			m.C2Profiles[0].Parameters["AESPSK"].(map[string]interface{})["provider_config"] = base64.StdEncoding.EncodeToString([]byte(`{"version":1,"server_kid":"0","server_public_key":"AA=="}`))
-		}, "v1 server identity"},
+		{"version 1 material from a v0.6 provider", func(m *agentstructs.PayloadBuildMessage) {
+			m.C2Profiles[0].Parameters["AESPSK"].(map[string]interface{})["provider_config"] = base64.StdEncoding.EncodeToString([]byte(`{"version":1,"server_kid":"0","server_public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`))
+		}, "version 1 material from a Beaconcrypt v0.6 provider"},
 		{"unknown version", func(m *agentstructs.PayloadBuildMessage) {
-			m.C2Profiles[0].Parameters["AESPSK"].(map[string]interface{})["provider_config"] = base64.StdEncoding.EncodeToString([]byte(`{"version":2,"server_kid":"0","server_public_key":"AA=="}`))
-		}, "v1 server identity"},
+			m.C2Profiles[0].Parameters["AESPSK"].(map[string]interface{})["provider_config"] = beaconcryptMaterial(map[string]interface{}{"version": 3})
+		}, "v2 server identity"},
+		{"wrong public key size", func(m *agentstructs.PayloadBuildMessage) {
+			m.C2Profiles[0].Parameters["AESPSK"].(map[string]interface{})["provider_config"] = beaconcryptMaterial(map[string]interface{}{"server_public_key": []byte{0}})
+		}, "v2 server identity"},
+		{"missing ML-DSA key", func(m *agentstructs.PayloadBuildMessage) {
+			m.C2Profiles[0].Parameters["AESPSK"].(map[string]interface{})["provider_config"] = beaconcryptMaterial(map[string]interface{}{"server_mldsa_public_key": nil})
+		}, "v2 server identity"},
+		{"short ML-DSA key", func(m *agentstructs.PayloadBuildMessage) {
+			m.C2Profiles[0].Parameters["AESPSK"].(map[string]interface{})["provider_config"] = beaconcryptMaterial(map[string]interface{}{"server_mldsa_public_key": make([]byte, beaconcryptMLDSA65PublicKeySize-1)})
+		}, "v2 server identity"},
+		{"long ML-DSA key", func(m *agentstructs.PayloadBuildMessage) {
+			m.C2Profiles[0].Parameters["AESPSK"].(map[string]interface{})["provider_config"] = beaconcryptMaterial(map[string]interface{}{"server_mldsa_public_key": make([]byte, beaconcryptMLDSA65PublicKeySize+1)})
+		}, "v2 server identity"},
 		{"noncanonical kid", func(m *agentstructs.PayloadBuildMessage) {
-			m.C2Profiles[0].Parameters["AESPSK"].(map[string]interface{})["provider_config"] = base64.StdEncoding.EncodeToString([]byte(`{"version":1,"server_kid":"00","server_public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`))
-		}, "v1 server identity"},
+			m.C2Profiles[0].Parameters["AESPSK"].(map[string]interface{})["provider_config"] = beaconcryptMaterial(map[string]interface{}{"server_kid": "00"})
+		}, "v2 server identity"},
 		{"unknown scheme", func(m *agentstructs.PayloadBuildMessage) {
 			m.C2Profiles[0].Parameters["AESPSK"].(map[string]interface{})["value"] = "provider:another:unknown"
 		}, "unsupported crypto provider"},
@@ -253,7 +288,7 @@ func TestBeaconcryptDarwinPreparationKeepsModuleAndTargetsIsolated(t *testing.T)
 	if err := os.MkdirAll(moduleDirectory, 0700); err != nil {
 		t.Fatal(err)
 	}
-	original := []byte("package beaconcrypt\n/*\n#cgo darwin LDFLAGS: ${SRCDIR}/target/release/libbeaconcrypt.a\n*/\nimport \"C\"\n")
+	original := []byte("package beaconcrypt\n/*\n#cgo darwin LDFLAGS: ${SRCDIR}/../target/release/libbeaconcrypt.a\n*/\nimport \"C\"\n")
 	moduleSource := filepath.Join(moduleDirectory, "beaconcrypt.go")
 	if err := os.WriteFile(moduleSource, original, 0600); err != nil {
 		t.Fatal(err)
@@ -269,8 +304,8 @@ func TestBeaconcryptDarwinPreparationKeepsModuleAndTargetsIsolated(t *testing.T)
 		t.Fatal(err)
 	}
 	for path, contents := range map[string]string{
-		filepath.Join(moduleDirectory, "go.mod"): "module github.com/0xd6cb6d73/beaconcrypt\n\ngo 1.24.0\n",
-		filepath.Join(agentDirectory, "go.mod"):  "module fixture\n\ngo 1.24.0\n\nrequire github.com/0xd6cb6d73/beaconcrypt v0.6.0\n",
+		filepath.Join(moduleDirectory, "go.mod"): "module github.com/0xd6cb6d73/beaconcrypt/go\n\ngo 1.24.0\n",
+		filepath.Join(agentDirectory, "go.mod"):  "module fixture\n\ngo 1.24.0\n\nrequire github.com/0xd6cb6d73/beaconcrypt/go v0.7.4\n",
 		filepath.Join(agentDirectory, "go.sum"):  "",
 	} {
 		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
@@ -278,7 +313,7 @@ func TestBeaconcryptDarwinPreparationKeepsModuleAndTargetsIsolated(t *testing.T)
 		}
 	}
 	mockGo := filepath.Join(work, "go")
-	moduleJSON, _ := json.Marshal(map[string]string{"Dir": moduleDirectory, "Version": "v0.6.0"})
+	moduleJSON, _ := json.Marshal(map[string]string{"Dir": moduleDirectory, "Version": "v0.7.4"})
 	// Supply module discovery; the real Go tool resolves each staged replacement.
 	if err := os.WriteFile(mockGo, []byte("#!/bin/sh\nprintf '%s\\n' \"$POSEIDON_TEST_MODULE\"\n"), 0700); err != nil {
 		t.Fatal(err)
@@ -288,7 +323,7 @@ func TestBeaconcryptDarwinPreparationKeepsModuleAndTargetsIsolated(t *testing.T)
 	t.Setenv("POSEIDON_BEACONCRYPT_NATIVE_TARGET", filepath.Join(work, "native"))
 	t.Setenv("GOFLAGS", "-mod=readonly")
 	t.Chdir(work)
-	for _, test := range []struct{ arch, compiler, minimum string }{{"amd64", "o64-clang", "15.5"}, {"arm64", "oa64-clang", "26.5"}} {
+	for _, test := range []struct{ arch, compiler string }{{"amd64", "o64-clang"}, {"arm64", "oa64-clang"}} {
 		t.Run(test.arch, func(t *testing.T) {
 			directory, err := beaconcryptNativeLibraryDirectory(BuildTarget{OS: "darwin", Arch: test.arch})
 			if err != nil {
@@ -305,23 +340,26 @@ func TestBeaconcryptDarwinPreparationKeepsModuleAndTargetsIsolated(t *testing.T)
 				t.Fatal(err)
 			}
 			joined := strings.Join(env, "\n")
-			for _, want := range []string{"CC=" + test.compiler, "CXX=" + test.compiler + "++", "-Wl,-macosx_version_min," + test.minimum, "beaconcrypt-go-module/v0.6.0/" + test.arch} {
+			for _, want := range []string{"CC=" + test.compiler, "CXX=" + test.compiler + "++", "beaconcrypt-go-module/v0.7.4/" + test.arch} {
 				if !strings.Contains(joined, want) {
 					t.Fatalf("missing %q from prepared environment %v", want, env)
 				}
 			}
-			if strings.Contains(joined, "CGO_CFLAGS=") || strings.Contains(joined, "OSXCROSS_OSX_VERSION_MIN=") {
-				t.Fatalf("library deployment minimum was passed to the compiler wrapper: %v", env)
+			// v0.7.4's archives fit osxcross's default deployment target.
+			if strings.Contains(joined, "macosx_version_min") || strings.Contains(joined, "CGO_CFLAGS=") || strings.Contains(joined, "OSXCROSS_OSX_VERSION_MIN=") {
+				t.Fatalf("a macOS deployment minimum was forced: %v", env)
 			}
-			command := exec.Command(goBinary, "list", "-m", "-f", "{{.Dir}}", "github.com/0xd6cb6d73/beaconcrypt")
+			command := exec.Command(goBinary, "list", "-m", "-f", "{{.Dir}}", "github.com/0xd6cb6d73/beaconcrypt/go")
 			command.Dir = agentDirectory
 			command.Env = append(os.Environ(), env...)
 			output, err := command.CombinedOutput()
-			wantModule := filepath.Join(work, ".build", "beaconcrypt-go-module", "v0.6.0", test.arch, "module")
+			checkout := filepath.Join(work, ".build", "beaconcrypt-go-module", "v0.7.4", test.arch, "checkout")
+			wantModule := filepath.Join(checkout, "go")
 			if err != nil || strings.TrimSpace(string(output)) != wantModule {
 				t.Fatalf("Go did not resolve target module: %s: %v", output, err)
 			}
-			library := filepath.Join(wantModule, "target", "release", "libbeaconcrypt.a")
+			// The binding links ${SRCDIR}/../target/release/libbeaconcrypt.a.
+			library := filepath.Join(checkout, "target", "release", "libbeaconcrypt.a")
 			contents, err := os.ReadFile(library)
 			if err != nil || string(contents) != test.arch {
 				t.Fatalf("target library=%q error=%v", contents, err)

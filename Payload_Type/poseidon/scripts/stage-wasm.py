@@ -14,9 +14,14 @@ import tarfile
 import tempfile
 import urllib.request
 
-MODULE = "github.com/0xd6cb6d73/beaconcrypt"
+MODULE = "github.com/0xd6cb6d73/beaconcrypt/go"
 MANIFEST = "beaconcrypt-wasm-manifest.json"
 WASM = "internal/wasm/beaconcrypt.wasm"
+# The manifest records the module's build path in the Beaconcrypt repository,
+# where the Go module lives under go/; the bundle stores it at WASM.
+WASM_SOURCE = "go/" + WASM
+# The Go glue and embedded module in a bundle share this host ABI revision.
+WASM_ABI_VERSION = 3
 SAFE_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
 CHECKSUM = re.compile(r"[0-9a-fA-F]{64}\Z")
 
@@ -66,7 +71,7 @@ def verified_files(archive, version, allow_dirty):
                 raise ValueError("duplicate or oversized bundle file")
             files[name] = tar.extractfile(member).read()
     manifest = json.loads(files[MANIFEST])
-    if manifest.get("schema_version") != 1 or manifest.get("wasm_abi_version") != 1:
+    if manifest.get("schema_version") != 1 or manifest.get("wasm_abi_version") != WASM_ABI_VERSION:
         raise ValueError("unsupported Beaconcrypt bundle schema or WASM ABI")
     if manifest.get("module") != MODULE or manifest.get("version") != version:
         raise ValueError("Beaconcrypt bundle module/version does not match the selected dependency")
@@ -80,7 +85,7 @@ def verified_files(archive, version, allow_dirty):
         if not isinstance(checksum, str) or not CHECKSUM.fullmatch(checksum) or digest(files[name]) != checksum.lower():
             raise ValueError(f"bundle file checksum mismatch: {name}")
     wasm = manifest.get("wasm", {})
-    if wasm.get("path") != WASM or WASM not in files:
+    if wasm.get("path") != WASM_SOURCE or WASM not in files:
         raise ValueError("bundle is missing its embedded WASM module")
     if files[WASM][:8] != b"\0asm\x01\0\0\0" or digest(files[WASM]) != wasm.get("sha256") or len(files[WASM]) != wasm.get("bytes"):
         raise ValueError("embedded WASM differs from its manifest")

@@ -10,9 +10,70 @@ import (
 	"fmt"
 	"testing"
 
-	beaconcrypt "github.com/0xd6cb6d73/beaconcrypt"
+	beaconcrypt "github.com/0xd6cb6d73/beaconcrypt/go"
 	"github.com/google/uuid"
 )
+
+// Provider configuration is checked before a native client is constructed.
+// Version 1 material from a Beaconcrypt v0.6 provider has no ML-DSA key.
+func TestNativeClientRejectsInvalidProviderConfiguration(t *testing.T) {
+	server, err := beaconcrypt.NewServer(5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	publicKey, err := server.IdentityPK()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mldsaKey, err := server.MLDSAPublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := beaconcryptMaterial{Version: 2, ServerKID: "5", ServerPublicKey: publicKey, ServerMLDSAPublicKey: mldsaKey}
+	encode := func(material any) string {
+		raw, err := json.Marshal(material)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(raw)
+	}
+	payload := uuid.NewString()
+	session, err := New("beaconcrypt", encode(valid), payload)
+	if err != nil {
+		t.Fatalf("valid version 2 configuration rejected: %v", err)
+	}
+	session.Close()
+	for _, test := range []struct {
+		name   string
+		change func(*beaconcryptMaterial)
+	}{
+		{"version 1 material", func(m *beaconcryptMaterial) { m.Version = 1 }},
+		{"unknown version", func(m *beaconcryptMaterial) { m.Version = 3 }},
+		{"missing ML-DSA key", func(m *beaconcryptMaterial) { m.ServerMLDSAPublicKey = nil }},
+		{"short ML-DSA key", func(m *beaconcryptMaterial) {
+			m.ServerMLDSAPublicKey = m.ServerMLDSAPublicKey[:len(m.ServerMLDSAPublicKey)-1]
+		}},
+		{"long ML-DSA key", func(m *beaconcryptMaterial) { m.ServerMLDSAPublicKey = append(bytes.Clone(m.ServerMLDSAPublicKey), 0) }},
+		{"short identity key", func(m *beaconcryptMaterial) { m.ServerPublicKey = m.ServerPublicKey[:31] }},
+		{"noncanonical key ID", func(m *beaconcryptMaterial) { m.ServerKID = "05" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			material := valid
+			test.change(&material)
+			if session, err := New("beaconcrypt", encode(material), payload); err == nil {
+				session.Close()
+				t.Fatal("invalid configuration accepted")
+			}
+		})
+	}
+	// The original v0.6 provider shape omits the ML-DSA field entirely.
+	legacy := encode(map[string]any{"version": 1, "server_kid": "5", "server_public_key": publicKey})
+	if session, err := New("beaconcrypt", legacy, payload); err == nil {
+		session.Close()
+		t.Fatal("version 1 provider configuration accepted")
+	}
+}
 
 // This is a native-library component test. The separate integration harness
 // exercises the same agent in a real Mythic/provider deployment.
@@ -26,7 +87,11 @@ func TestNativeClientRegistrationAndLostResponseRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config, err := json.Marshal(beaconcryptMaterial{Version: 1, ServerKID: "77", ServerPublicKey: publicKey})
+	mldsaKey, err := server.MLDSAPublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := json.Marshal(beaconcryptMaterial{Version: 2, ServerKID: "77", ServerPublicKey: publicKey, ServerMLDSAPublicKey: mldsaKey})
 	if err != nil {
 		t.Fatal(err)
 	}

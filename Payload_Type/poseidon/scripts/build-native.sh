@@ -35,7 +35,7 @@ case "$target_os/$target_arch" in
     darwin/arm64) rust_target=aarch64-apple-darwin ;;
     *) printf 'Unsupported Beaconcrypt native target: %s/%s\n' "$target_os" "$target_arch" >&2; exit 1 ;;
 esac
-module_version=$(go list -m -f '{{.Version}}' github.com/0xd6cb6d73/beaconcrypt)
+module_version=$(go list -m -f '{{.Version}}' github.com/0xd6cb6d73/beaconcrypt/go)
 asset_name=
 expected_sha256=
 while read -r version triple asset checksum extra; do

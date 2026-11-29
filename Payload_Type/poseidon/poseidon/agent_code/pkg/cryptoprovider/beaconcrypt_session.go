@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"sync"
 
-	beaconcrypt "github.com/0xd6cb6d73/beaconcrypt"
+	beaconcrypt "github.com/0xd6cb6d73/beaconcrypt/go"
 	"github.com/google/uuid"
 )
 
@@ -281,7 +281,7 @@ func (s *beaconcryptSession) Failed() bool {
 
 func (s *beaconcryptSession) receiveError(operation string, err error) error {
 	failure := fmt.Errorf("%s: %w", operation, err)
-	// Both v0.6.1 backends return these exact errors for rejected input,
+	// Both v0.7.4 backends return these exact errors for rejected input,
 	// leaving an established receive ratchet unchanged. Wrapped ErrCrypto
 	// can report a terminal WASM runtime fault, so do not use errors.Is here.
 	if err == beaconcrypt.ErrCrypto || err == beaconcrypt.ErrEmptyData {

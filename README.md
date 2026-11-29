@@ -29,10 +29,20 @@ Both choices use the same agent imports, constructors and protocol. The
 Beaconcrypt provider must advertise these aliases; the server uses the same
 native engine and campaign identity for both client implementations.
 
+Agents link Beaconcrypt v0.7.4 through the `github.com/0xd6cb6d73/beaconcrypt/go`
+module and require a provider built on Beaconcrypt v0.7. Its version 2
+`provider_config` adds `server_mldsa_public_key`, the server's 1,952-byte
+ML-DSA-65 key, which agents pin beside the Ed25519 identity key to authenticate
+the registration response. The builder rejects version 1 material from a v0.6
+provider. Upgrading is a clean break: v0.6 agents cannot register with a v0.7
+provider. Upgrade the provider first, then rebuild agents from freshly prepared
+C2 profiles.
+
 The native backend uses SHA256-verified GitHub release libraries. Linux amd64
-and arm64 payload containers include libraries for all four targets. The v0.6.1
-macOS native archives require macOS 15.5 on Intel or macOS 26.5 on Apple Silicon;
-the builder sets matching deployment targets. Manual native builds need Go,
+and arm64 payload containers include libraries for all four targets. The v0.7.4
+macOS native archives target macOS 10.12 on Intel and 11.0 on Apple Silicon,
+within osxcross's default deployment target, so Beaconcrypt macOS payloads use
+the same deployment target as other Poseidon macOS builds. Manual native builds need Go,
 curl and the target's C compiler; run
 `Payload_Type/poseidon/scripts/build-native.sh` with `linux amd64`,
 `linux arm64`, `darwin amd64`, or `darwin arm64`. Rust and Cap'n Proto are not
@@ -59,12 +69,12 @@ module cache under `POSEIDON_BEACONCRYPT_WASM_TARGET` (default
 `.build/beaconcrypt-wasm`). A separate modfile for each build selects that module.
 The agent's Go sources, `go.mod` and `go.sum` stay unchanged. Downloads happen
 only while building; the resulting agent needs no external WASM file or runtime
-download. The published v0.6.1 bundle is pinned in
+download. The published v0.7.4 bundle is pinned in
 `scripts/beaconcrypt-wasm-releases.txt` and downloads automatically when a WASM
 build is requested. To override it with an explicitly verified local bundle:
 
 ```sh
-export POSEIDON_BEACONCRYPT_WASM_BUNDLE=/absolute/path/beaconcrypt-go-v0.6.1-wasm.tar.gz
+export POSEIDON_BEACONCRYPT_WASM_BUNDLE=/absolute/path/beaconcrypt-go-v0.7.4-wasm.tar.gz
 export POSEIDON_BEACONCRYPT_WASM_SHA256=<independently-verified-archive-sha256>
 ```
 

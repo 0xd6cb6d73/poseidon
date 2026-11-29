@@ -15,6 +15,16 @@ import (
 	agentstructs "github.com/MythicMeta/MythicContainer/agent_structs"
 )
 
+// beaconcryptModule is the Go binding's module path since Beaconcrypt v0.7.
+const beaconcryptModule = "github.com/0xd6cb6d73/beaconcrypt/go"
+
+// The builder validates provider_config without linking Beaconcrypt, so these
+// mirror the agent's version 2 material and beaconcrypt.MLDSA65PublicKeySize.
+const (
+	beaconcryptMaterialVersion      = 2
+	beaconcryptMLDSA65PublicKeySize = 1952
+)
+
 func init() {
 	for _, scheme := range []string{"Native", "WASM"} {
 		registerBuildProvider(BuildProvider{
@@ -47,16 +57,20 @@ func validateBeaconcryptBuild(message agentstructs.PayloadBuildMessage, config s
 		return fmt.Errorf("Beaconcrypt requires the base64 provider_config supplied by Mythic")
 	}
 	var materialConfig struct {
-		Version         int    `json:"version"`
-		ServerKID       string `json:"server_kid"`
-		ServerPublicKey []byte `json:"server_public_key"`
+		Version              int    `json:"version"`
+		ServerKID            string `json:"server_kid"`
+		ServerPublicKey      []byte `json:"server_public_key"`
+		ServerMLDSAPublicKey []byte `json:"server_mldsa_public_key"`
 	}
 	if err := json.Unmarshal(material, &materialConfig); err != nil {
 		return fmt.Errorf("invalid Beaconcrypt provider_config: %w", err)
 	}
+	if materialConfig.Version == 1 {
+		return fmt.Errorf("Beaconcrypt provider_config is version 1 material from a Beaconcrypt v0.6 provider; upgrade the provider to Beaconcrypt v0.7 and prepare the C2 profile again")
+	}
 	serverKID, kidErr := strconv.ParseUint(materialConfig.ServerKID, 10, 64)
-	if materialConfig.Version != 1 || kidErr != nil || strconv.FormatUint(serverKID, 10) != materialConfig.ServerKID || len(materialConfig.ServerPublicKey) != 32 {
-		return fmt.Errorf("invalid Beaconcrypt v1 server identity in provider_config")
+	if materialConfig.Version != beaconcryptMaterialVersion || kidErr != nil || strconv.FormatUint(serverKID, 10) != materialConfig.ServerKID || len(materialConfig.ServerPublicKey) != 32 || len(materialConfig.ServerMLDSAPublicKey) != beaconcryptMLDSA65PublicKeySize {
+		return fmt.Errorf("invalid Beaconcrypt v2 server identity in provider_config")
 	}
 	architecture, err := message.BuildParameters.GetStringArg("architecture")
 	if err != nil {
@@ -104,9 +118,9 @@ func prepareBeaconcryptBuild(ctx context.Context, target BuildTarget) ([]string,
 	if target.OS != "darwin" {
 		return []string{"CGO_LDFLAGS=" + linkFlags}, nil
 	}
-	// Beaconcrypt's macOS binding names an absolute archive inside the module.
+	// Beaconcrypt's macOS binding names an absolute archive beside the module.
 	// Stage a private copy with this target's library; never edit the shared cache.
-	moduleCommand := exec.CommandContext(ctx, "go", "mod", "download", "-json", "github.com/0xd6cb6d73/beaconcrypt")
+	moduleCommand := exec.CommandContext(ctx, "go", "mod", "download", "-json", beaconcryptModule)
 	moduleCommand.Dir = "./poseidon/agent_code"
 	moduleOutput, err := moduleCommand.Output()
 	if err != nil {
@@ -124,20 +138,23 @@ func prepareBeaconcryptBuild(ctx context.Context, target BuildTarget) ([]string,
 	if err != nil {
 		return nil, err
 	}
-	compiler, minimumOS := "o64-clang", "15.5"
+	compiler := "o64-clang"
 	if target.Arch == "arm64" {
-		compiler, minimumOS = "oa64-clang", "26.5"
+		compiler = "oa64-clang"
 	}
-	// Pass the released library's deployment minimum directly to the linker.
-	// osxcross's compiler wrapper rejects newer C targets with its older SDK.
+	// v0.7.4's macOS archives target macOS 10.12 (Intel) and 11.0 (Apple
+	// Silicon), within osxcross's default, so no deployment minimum is forced.
 	return []string{
-		"CGO_LDFLAGS=" + linkFlags + " -Wl,-macosx_version_min," + minimumOS,
+		"CGO_LDFLAGS=" + linkFlags,
 		"GOFLAGS=" + os.Getenv("GOFLAGS") + " " + strconv.Quote("-modfile="+modfile),
 		"CC=" + compiler,
 		"CXX=" + compiler + "++",
 	}, nil
 }
 
+// beaconcryptDarwinModule stages <stage>/checkout/go as the module and
+// <stage>/checkout/target/release/libbeaconcrypt.a beside it, mirroring the
+// repository layout that the binding's ${SRCDIR}/../target link path expects.
 func beaconcryptDarwinModule(moduleDirectory, nativeDirectory, stageDirectory string) (string, error) {
 	library, err := os.ReadFile(filepath.Join(nativeDirectory, "libbeaconcrypt.a"))
 	if err != nil {
@@ -146,14 +163,15 @@ func beaconcryptDarwinModule(moduleDirectory, nativeDirectory, stageDirectory st
 	if err := os.MkdirAll(stageDirectory, 0700); err != nil {
 		return "", err
 	}
-	stagedModule := filepath.Join(stageDirectory, "module")
+	checkout := filepath.Join(stageDirectory, "checkout")
+	stagedModule := filepath.Join(checkout, "go")
 	if _, err := os.Stat(filepath.Join(stagedModule, "go.mod")); os.IsNotExist(err) {
-		temporary, err := os.MkdirTemp(stageDirectory, ".module-*")
+		temporary, err := os.MkdirTemp(stageDirectory, ".checkout-*")
 		if err != nil {
 			return "", err
 		}
 		defer os.RemoveAll(temporary)
-		if err := os.CopyFS(temporary, os.DirFS(moduleDirectory)); err != nil {
+		if err := os.CopyFS(filepath.Join(temporary, "go"), os.DirFS(moduleDirectory)); err != nil {
 			return "", err
 		}
 		libraryDirectory := filepath.Join(temporary, "target", "release")
@@ -163,7 +181,7 @@ func beaconcryptDarwinModule(moduleDirectory, nativeDirectory, stageDirectory st
 		if err := os.WriteFile(filepath.Join(libraryDirectory, "libbeaconcrypt.a"), library, 0644); err != nil {
 			return "", err
 		}
-		if err := os.Rename(temporary, stagedModule); err != nil {
+		if err := os.Rename(temporary, checkout); err != nil {
 			// Another build may already have published the same complete target.
 			if _, existing := os.Stat(filepath.Join(stagedModule, "go.mod")); existing != nil {
 				return "", err
@@ -174,7 +192,7 @@ func beaconcryptDarwinModule(moduleDirectory, nativeDirectory, stageDirectory st
 	}
 	// The source archive was checksum-verified by build-native.sh. Validate the
 	// staged copy as well, so a damaged cache cannot bypass the release pin.
-	stagedLibrary := filepath.Join(stagedModule, "target", "release", "libbeaconcrypt.a")
+	stagedLibrary := filepath.Join(checkout, "target", "release", "libbeaconcrypt.a")
 	if cached, err := os.ReadFile(stagedLibrary); err != nil || !bytes.Equal(cached, library) {
 		if err := writeBeaconcryptModuleFile(stagedLibrary, library); err != nil {
 			return "", err
@@ -187,7 +205,7 @@ func beaconcryptDarwinModule(moduleDirectory, nativeDirectory, stageDirectory st
 			return "", err
 		}
 		if extension == "mod" {
-			contents = append(contents, []byte("\nreplace github.com/0xd6cb6d73/beaconcrypt => "+strconv.Quote(stagedModule)+"\n")...)
+			contents = append(contents, []byte("\nreplace "+beaconcryptModule+" => "+strconv.Quote(stagedModule)+"\n")...)
 		}
 		if err := writeBeaconcryptModuleFile(filepath.Join(stageDirectory, "agent."+extension), contents); err != nil {
 			return "", err

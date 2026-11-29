@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	beaconcrypt "github.com/0xd6cb6d73/beaconcrypt"
+	beaconcrypt "github.com/0xd6cb6d73/beaconcrypt/go"
 	"github.com/google/uuid"
 )
 
